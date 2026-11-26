@@ -1,6 +1,6 @@
 # RIMBA web
 
-Web statis untuk mencoba model tim langsung di browser. Alurnya: beranda, tombol **Mulai**, kamera (atau unggah foto), lalu hasil berupa 3 spesies teratas.
+Web statis untuk mencoba model tim langsung di browser. Pilih **Mulai**, lalu gunakan **Buka kamera** atau **Upload gambar**. Foto tampil di bingkai dan tiga kandidat muncul di bawahnya.
 
 Model berjalan di perangkat pengguna dengan ONNX Runtime Web (WebAssembly), jadi tidak ada server inferensi dan foto tidak dikirim ke mana pun. Vercel cukup menyajikan berkas statis.
 
@@ -12,7 +12,8 @@ Model berjalan di perangkat pengguna dengan ONNX Runtime Web (WebAssembly), jadi
 | `species.js` | Nama 30 kelas, urutannya sama dengan `class_mapping.csv` |
 | `model/rimba-v8-fold0.onnx` | Model web, 14 MB, bobot int8 |
 | `vendor/ort/` | ONNX Runtime Web 1.31.1 (hanya backend WASM) |
-| `fonts/` | Poppins dan Inter (subset Latin) |
+| `assets/` | Ilustrasi kanopi beranda dalam format WebP |
+| `fonts/` | Fredoka, Inter, Castoro, dan Poppins (subset Latin) |
 | `vercel.json` | Header COOP/COEP agar WASM bisa multi-thread, serta cache |
 | `tools/serve.py` | Server lokal dengan header yang sama |
 | `tools/export_onnx.py` | Ekspor checkpoint `.pt` ke ONNX |
@@ -78,6 +79,6 @@ Skrip memerlukan `torch`, `onnx`, dan `onnxscript`, serta kode `team_v4_componen
 
 - ONNX Runtime Web: MIT.
 - Ikon Lucide: ISC.
-- Poppins dan Inter: SIL Open Font License.
+- Fredoka, Inter, Castoro, dan Poppins: SIL Open Font License.
 
 Nama spesies mengikuti label resmi kompetisi. Nama umum hanya dicantumkan bila cukup pasti.

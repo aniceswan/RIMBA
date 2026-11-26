@@ -9,15 +9,22 @@
   const SPECIES = window.RIMBA_SPECIES;
 
   const $ = (s) => document.querySelector(s);
-  const screens = { home: $("#home"), camera: $("#camera"), result: $("#result") };
+  const screens = { home: $("#home"), start: $("#start") };
+  const frame = $("#photo-frame");
   const video = $("#video");
-  const state = { session: null, loading: null, progress: 0, stream: null, facing: "environment", photoUrl: null, busy: false, runs: 0 };
+  const photo = $("#photo");
+  const cameraButton = $("#choose-camera");
+  const uploadButton = $("#choose-upload");
+  const resultPanel = $("#result");
+  const state = {
+    session: null, loading: null, stream: null, cameraRequest: 0, cameraMode: "idle",
+    facing: "environment", photoUrl: null, busy: false, runs: 0, revision: 0,
+  };
   window.__rimba = { ready: false, last: null, runs: 0, error: null };
 
   // ------------------------------------------------------------------ util
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const pct = (p) => `${Math.round(p * 100)}%`;
-  const fmtNum = (x, d = 1) => x.toLocaleString("id-ID", { minimumFractionDigits: d, maximumFractionDigits: d });
 
   function sciHTML(sp) {
     if (sp.group.startsWith("Tingkat suku")) return esc(sp.name);
@@ -31,7 +38,9 @@
 
   function show(name) {
     for (const [key, el] of Object.entries(screens)) el.hidden = key !== name;
+    document.body.dataset.screen = name;
     window.scrollTo(0, 0);
+    screens[name].querySelector("[data-screen-heading]")?.focus({ preventScroll: true });
   }
 
   let toastTimer = 0;
@@ -43,50 +52,21 @@
   }
 
   // ------------------------------------------------------------------ model
-  function setStatus(kind, text) {
-    const el = $("#model-status");
-    el.classList.toggle("ready", kind === "ready");
-    el.classList.toggle("error", kind === "error");
-    el.querySelector(".txt").textContent = text;
-  }
-
-  async function fetchWithProgress(url, onProgress) {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const total = Number(res.headers.get("content-length")) || 0;
-    if (!res.body || !total) { const buf = new Uint8Array(await res.arrayBuffer()); onProgress(1); return buf; }
-    const reader = res.body.getReader();
-    const chunks = []; let got = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value); got += value.length;
-      onProgress(Math.min(got / total, 1));
-    }
-    const out = new Uint8Array(got); let offset = 0;
-    for (const c of chunks) { out.set(c, offset); offset += c.length; }
-    return out;
-  }
-
   function loadModel() {
     if (state.loading) return state.loading;
-    ort.env.wasm.wasmPaths = new URL("vendor/ort/", document.baseURI).href;
-    ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2)) : 1;
     state.loading = (async () => {
-      setStatus("loading", "Mengunduh model… 0%");
-      const bytes = await fetchWithProgress(MODEL_URL, (p) => {
-        state.progress = p;
-        setStatus("loading", `Mengunduh model… ${Math.round(p * 100)}%`);
-      });
-      setStatus("loading", "Menyiapkan model…");
+      ort.env.wasm.wasmPaths = new URL("vendor/ort/", document.baseURI).href;
+      ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2)) : 1;
+      const response = await fetch(MODEL_URL);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const bytes = new Uint8Array(await response.arrayBuffer());
       state.session = await ort.InferenceSession.create(bytes, { executionProviders: ["wasm"], graphOptimizationLevel: "all" });
-      setStatus("ready", "Model siap · berjalan di perangkatmu");
+      window.__rimba.error = null;
       window.__rimba.ready = true;
       return state.session;
     })().catch((err) => {
       state.loading = null;
       window.__rimba.error = String(err);
-      setStatus("error", "Model gagal dimuat. Periksa koneksi lalu muat ulang halaman.");
       throw err;
     });
     return state.loading;
@@ -206,178 +186,259 @@
   }
 
   // ------------------------------------------------------------------ analisis
-  async function analyze(source, sw, sh) {
-    if (state.busy) return;
-    state.busy = true;
-    $("#answer").hidden = true; $("#fine").hidden = true;
-    $("#analyzing").hidden = false; $("#scan").hidden = false;
-    $("#analyzing-sub").textContent = "Foto diputar dan dicerminkan; kepala rotasi model menimbang setiap tampilan.";
-    show("result");
-    const paint = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 30)));
+  async function analyze(source, width, height, revision) {
+    const analyzing = $("#analyzing");
+    const title = $("#analyzing-title");
+    const detail = $("#analyzing-sub");
+
+    $("#answer").hidden = true;
+    $("#scan").hidden = false;
+    analyzing.hidden = false;
+    analyzing.classList.remove("is-error");
+    title.textContent = state.session ? "Menganalisis foto…" : "Menyiapkan model…";
+    detail.hidden = true;
+
     try {
-      await paint();
-      const rgba = squareRGBA(source, sw, sh);
-      if (!state.session) {
-        $("#analyzing-sub").textContent = "Menunggu model selesai diunduh…";
-        await loadModel();
-        await paint();
-      }
-      const t0 = performance.now();
+      const session = await loadModel();
+      if (revision !== state.revision) return;
+      title.textContent = "Menganalisis foto…";
+      await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 30)));
+      if (revision !== state.revision) return;
+
+      const rgba = squareRGBA(source, width, height);
+      const startedAt = performance.now();
       const input = new ort.Tensor("float32", dihedralViews(toTensorCHW(rgba)), [8, 3, SIZE, SIZE]);
-      const out = await state.session.run({ image: input });
+      const out = await session.run({ image: input });
+      if (revision !== state.revision) return;
+
       const result = orientTTA(out.logits.data, out.rot.data);
-      const ms = performance.now() - t0;
       state.runs += 1;
-      window.__rimba.last = { ...result, ms, run: state.runs };
+      window.__rimba.last = { ...result, ms: performance.now() - startedAt, run: state.runs };
       window.__rimba.runs = state.runs;
-      render(result, ms);
+      render(result.probs);
+      analyzing.hidden = true;
     } catch (err) {
       console.error(err);
       window.__rimba.error = String(err);
-      $("#analyzing-sub").textContent = "Terjadi kesalahan saat menganalisis foto. Coba foto lain atau muat ulang halaman.";
-      $("#scan").hidden = true;
+      if (revision !== state.revision) return;
+      analyzing.classList.add("is-error");
+      title.textContent = "Foto belum dapat dianalisis";
+      detail.textContent = "Coba pilih foto lain.";
+      detail.hidden = false;
     } finally {
-      state.busy = false;
+      if (revision === state.revision) $("#scan").hidden = true;
     }
   }
 
-  const ORIENT_LABEL = ["tegak", "diputar 90°", "terbalik 180°", "diputar 270°"];
-
-  function render({ probs, orientation }, ms) {
+  function render(probs) {
     const order = probs.map((p, i) => [p, i]).sort((a, b) => b[0] - a[0]);
     const [topP, topI] = order[0];
-    const sp = SPECIES[topI];
-    $("#top-name").innerHTML = sciHTML(sp);
-    $("#top-meta").innerHTML = sp.local ? `<b>${esc(sp.local)}</b> · ${esc(sp.group)}` : esc(sp.group);
+    const species = SPECIES[topI];
+    $("#top-name").innerHTML = sciHTML(species);
+    $("#top-meta").textContent = metaText(species);
     $("#top-pct").textContent = pct(topP);
-    $("#top-bar").style.width = "0";
-    requestAnimationFrame(() => requestAnimationFrame(() => { $("#top-bar").style.width = `${Math.max(2, topP * 100)}%`; }));
+    $("#top-bar").style.width = topP * 100 + "%";
 
-    const advice = $("#advice");
-    advice.classList.toggle("low", topP < 0.4);
-    advice.textContent = topP >= 0.7
-      ? "Skor tinggi. Tetap cocokkan dengan label koleksi bila tersedia."
-      : topP >= 0.4
-        ? "Skor sedang. Bandingkan dengan kandidat lain, atau foto lebih dekat pada daun, bunga, atau buah."
-        : "Skor rendah. Foto ulang dari sudut lain, atau teruskan ke ahli botani untuk verifikasi.";
+    $("#alts").innerHTML = order.slice(1, 3).map(([p, i]) => {
+      const candidate = SPECIES[i];
+      return `<li>
+        <span class="name">${sciHTML(candidate)}<small>${esc(metaText(candidate))}</small></span>
+        <span class="p">${pct(p)}</span>
+        <span class="bar" aria-hidden="true"><span style="width:${p * 100}%"></span></span>
+      </li>`;
+    }).join("");
+    $("#answer").hidden = false;
+  }
 
-    $("#alts").innerHTML = order.slice(1, 3).map(([p, i]) => `
-      <li><span class="name">${sciHTML(SPECIES[i])}<small>${esc(metaText(SPECIES[i]))}</small></span>
-      <span class="p">${pct(p)}</span><span class="bar"><span style="width:${Math.max(1, p * 100)}%"></span></span></li>`).join("");
+  // ------------------------------------------------------------------ bingkai kamera dan foto
+  function updateFrame() {
+    const live = state.cameraMode === "live";
+    const opening = state.cameraMode === "opening";
+    const hasPhoto = Boolean(state.photoUrl);
 
-    const r = orientation.indexOf(Math.max(...orientation));
-    const orientText = orientation[r] < 0.6
-      ? "Orientasi foto kurang jelas, jadi kedelapan tampilan digabung dengan bobot yang mirip."
-      : r === 0
-        ? `Orientasi foto: tegak (keyakinan ${pct(orientation[0])}).`
-        : `Foto terdeteksi ${ORIENT_LABEL[r]} (keyakinan ${pct(orientation[r])}); prediksi dibaca pada posisi tegak.`;
-    $("#orient").textContent = `${orientText} Selesai dalam ${fmtNum(ms / 1000)} detik, 8 tampilan.`;
-
-    $("#analyzing").hidden = true; $("#scan").hidden = true;
-    $("#answer").hidden = false; $("#fine").hidden = false;
+    video.hidden = !live;
+    photo.hidden = live || !hasPhoto;
+    $("#photo-placeholder").hidden = live || hasPhoto;
+    frame.classList.toggle("is-live", live);
+    $("#camera-tools").hidden = state.cameraMode === "idle";
+    $("#btn-cam-switch").disabled = !live;
+    $("#camera-label").textContent = live ? "Ambil foto" : opening ? "Membuka kamera…" : "Buka kamera";
+    cameraButton.disabled = state.busy || opening;
+    uploadButton.disabled = state.busy;
+    resultPanel.hidden = state.cameraMode !== "idle" || !hasPhoto;
   }
 
   function setPhoto(url) {
     if (state.photoUrl) URL.revokeObjectURL(state.photoUrl);
     state.photoUrl = url;
-    $("#photo").src = url;
+    if (url) photo.src = url;
+    else photo.removeAttribute("src");
+    updateFrame();
   }
 
-  // ------------------------------------------------------------------ kamera
   function stopCamera() {
-    if (state.stream) { state.stream.getTracks().forEach((t) => t.stop()); state.stream = null; }
+    state.cameraRequest += 1;
+    state.stream?.getTracks().forEach((track) => track.stop());
+    state.stream = null;
+    state.cameraMode = "idle";
     video.srcObject = null;
+    updateFrame();
   }
 
   function cameraError(message) {
+    stopCamera();
     $("#cam-error-msg").textContent = message;
     $("#cam-error").hidden = false;
-    $("#btn-shutter").disabled = true;
   }
 
   async function startCamera() {
+    if (state.busy || screens.start.hidden) return;
     stopCamera();
     $("#cam-error").hidden = true;
-    $("#btn-shutter").disabled = true;
-    screens.camera.classList.toggle("mirror", state.facing === "user");
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      cameraError("Browser ini tidak memberi akses kamera langsung. Gunakan kamera bawaan atau unggah foto.");
+    if (!navigator.mediaDevices?.getUserMedia) {
+      cameraError("Browser ini belum dapat mengakses kamera langsung.");
       return;
     }
+
+    const request = state.cameraRequest;
+    state.cameraMode = "opening";
+    updateFrame();
+    video.classList.toggle("mirror", state.facing === "user");
     try {
-      state.stream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: { facingMode: { ideal: state.facing }, width: { ideal: 1920 }, height: { ideal: 1080 } },
       });
-      video.srcObject = state.stream;
+      if (request !== state.cameraRequest) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      state.stream = stream;
+      video.srcObject = stream;
+      video.hidden = false;
       await video.play();
-      $("#btn-shutter").disabled = false;
+      if (request !== state.cameraRequest) return;
+      state.cameraMode = "live";
+      updateFrame();
     } catch (err) {
-      const denied = err && (err.name === "NotAllowedError" || err.name === "SecurityError");
-      cameraError(denied
-        ? "Izin kamera ditolak. Izinkan kamera di pengaturan browser, atau gunakan kamera bawaan."
-        : "Kamera tidak ditemukan atau sedang dipakai aplikasi lain.");
+      if (request !== state.cameraRequest) return;
+      const denied = err?.name === "NotAllowedError" || err?.name === "SecurityError";
+      cameraError(denied ? "Izin kamera belum diberikan." : "Kamera tidak dapat dibuka.");
+    }
+  }
+
+  async function processPhoto(prepare) {
+    if (state.busy || screens.start.hidden) return;
+    const revision = state.revision;
+    state.busy = true;
+    $("#cam-error").hidden = true;
+    stopCamera();
+
+    try {
+      const { source, width, height, url } = await prepare();
+      if (revision !== state.revision) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      setPhoto(url);
+      await analyze(source, width, height, revision);
+    } catch {
+      if (revision === state.revision) toast("Gambar tidak bisa dibaca. Coba ambil atau pilih foto lain.");
+    } finally {
+      state.busy = false;
+      updateFrame();
     }
   }
 
   function capture() {
-    const w = video.videoWidth, h = video.videoHeight;
-    if (!w || !h) { toast("Kamera belum siap. Tunggu sebentar lalu coba lagi."); return; }
-    const c = document.createElement("canvas"); c.width = w; c.height = h;
-    const g = c.getContext("2d");
-    if (state.facing === "user") { g.translate(w, 0); g.scale(-1, 1); }
-    g.drawImage(video, 0, 0, w, h);
-    stopCamera();
-    c.toBlob((blob) => { if (blob) setPhoto(URL.createObjectURL(blob)); }, "image/jpeg", 0.9);
-    analyze(c, w, h);
-  }
-
-  // ------------------------------------------------------------------ unggah
-  async function fromFile(file) {
-    if (!file) return;
-    if (file.type && !file.type.startsWith("image/")) { toast("Berkas ini bukan gambar."); return; }
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.decoding = "async";
-    img.src = url;
-    try {
-      await img.decode();
-    } catch {
-      URL.revokeObjectURL(url);
-      toast("Gambar tidak bisa dibaca. Coba format JPG atau PNG.");
+    const width = video.videoWidth;
+    const height = video.videoHeight;
+    if (!width || !height) {
+      toast("Tunggu kamera siap, lalu ambil foto.");
       return;
     }
-    stopCamera();
-    setPhoto(url);
-    analyze(img, img.naturalWidth, img.naturalHeight);
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (state.facing === "user") {
+      context.translate(width, 0);
+      context.scale(-1, 1);
+    }
+    context.drawImage(video, 0, 0, width, height);
+    return processPhoto(async () => {
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.9));
+      if (!blob) throw new Error("Kamera tidak menghasilkan gambar.");
+      return { source: canvas, width, height, url: URL.createObjectURL(blob) };
+    });
   }
 
-  function pickFile(capture) {
+  function fromFile(file) {
+    if (!file) return;
+    if (file.type && !file.type.startsWith("image/")) {
+      toast("Pilih file gambar.");
+      return;
+    }
+    return processPhoto(async () => {
+      const url = URL.createObjectURL(file);
+      const image = new Image();
+      image.src = url;
+      try {
+        await image.decode();
+      } catch (err) {
+        URL.revokeObjectURL(url);
+        throw err;
+      }
+      return { source: image, width: image.naturalWidth, height: image.naturalHeight, url };
+    });
+  }
+
+  function pickFile(capture = false) {
     const input = capture ? $("#file-capture") : $("#file");
     input.value = "";
     input.click();
   }
 
-  // ------------------------------------------------------------------ rangkaian UI
-  function renderSpeciesList() {
-    $("#species-list").innerHTML = SPECIES.map((sp) => `<li><span>${sciHTML(sp)}</span><small>${esc(metaText(sp))}</small></li>`).join("");
-  }
-
-  $("#btn-start").addEventListener("click", () => { show("camera"); startCamera(); });
-  $("#btn-upload-home").addEventListener("click", () => pickFile(false));
-  $("#btn-cam-back").addEventListener("click", () => { stopCamera(); show("home"); });
-  $("#btn-cam-switch").addEventListener("click", () => { state.facing = state.facing === "environment" ? "user" : "environment"; startCamera(); });
-  $("#btn-cam-upload").addEventListener("click", () => pickFile(false));
+  // ------------------------------------------------------------------ navigasi
+  $("#btn-start").addEventListener("click", () => show("start"));
+  $("#brand").addEventListener("click", () => {
+    if (screens.start.hidden) return;
+    state.revision += 1;
+    stopCamera();
+    setPhoto(null);
+    $("#scan").hidden = true;
+    $("#cam-error").hidden = true;
+    $("#toast").hidden = true;
+    show("home");
+  });
+  cameraButton.addEventListener("click", () => {
+    if (state.cameraMode === "live") capture();
+    else startCamera();
+  });
+  uploadButton.addEventListener("click", () => pickFile());
+  $("#btn-cam-switch").addEventListener("click", () => {
+    state.facing = state.facing === "environment" ? "user" : "environment";
+    startCamera();
+  });
+  $("#btn-cam-close").addEventListener("click", () => {
+    stopCamera();
+    cameraButton.focus();
+  });
   $("#btn-cam-native").addEventListener("click", () => pickFile(true));
-  $("#btn-cam-retry").addEventListener("click", startCamera);
-  $("#btn-shutter").addEventListener("click", capture);
-  $("#btn-res-home").addEventListener("click", () => show("home"));
-  $("#btn-again").addEventListener("click", () => { show("camera"); startCamera(); });
-  $("#btn-upload-res").addEventListener("click", () => pickFile(false));
   $("#file").addEventListener("change", (e) => fromFile(e.target.files[0]));
   $("#file-capture").addEventListener("change", (e) => fromFile(e.target.files[0]));
-  document.addEventListener("visibilitychange", () => { if (document.hidden && !screens.camera.hidden) stopCamera(); else if (!document.hidden && !screens.camera.hidden && !state.stream) startCamera(); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && state.cameraMode !== "idle") stopCamera();
+  });
 
-  renderSpeciesList();
+  const modal = $("#species-modal");
+  $("#open-species").addEventListener("click", () => modal.showModal());
+  $("#close-species").addEventListener("click", () => modal.close());
+  modal.addEventListener("click", (e) => { if (e.target === modal) modal.close(); });
+  $("#species-list").innerHTML = SPECIES.map((species) => (
+    `<li><span>${sciHTML(species)}</span><small>${esc(metaText(species))}</small></li>`
+  )).join("");
+
   loadModel().catch(() => {});
 })();
