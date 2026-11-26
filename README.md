@@ -10,7 +10,7 @@ Model berjalan di perangkat pengguna dengan ONNX Runtime Web (WebAssembly), jadi
 | --- | --- |
 | `index.html`, `styles.css`, `app.js` | Tampilan dan logika (kamera, unggah, prapemrosesan, TTA orient) |
 | `species.js` | Nama 30 kelas, urutannya sama dengan `class_mapping.csv` |
-| `model/rimba-v8-fold0.onnx` | Model web, 14 MB, bobot int8 |
+| `model/rimba-l1000-f0.onnx` … `f5.onnx` | 6 model L1000 (fold 0–5), masing-masing 14 MB, bobot int8 |
 | `vendor/ort/` | ONNX Runtime Web 1.31.1 (hanya backend WASM) |
 | `assets/` | Ilustrasi kanopi beranda dalam format WebP |
 | `fonts/` | Fredoka, Inter, Castoro, dan Poppins (subset Latin) |
@@ -51,26 +51,32 @@ Kamera juga berjalan di `localhost`.
 
 ## Model yang dipakai
 
-Model web adalah **satu** model tim: PlantSEResNet dengan *spatial attention*, resep LONG3 360 *epoch*, dari kampanye V8 fold 0. Ukurannya 13,98 juta parameter dan dilatih dari nol. Checkpoint ini dipilih karena tersedia di laptop. Checkpoint resep final (L480 sampai L1000) tersimpan di Kaggle/Colab.
+Web memakai **ensemble 6 model L1000**: PlantSEResNet dengan *spatial attention*, 1.000 *epoch*, seed 5051, fold 0–5, checkpoint akhir (`final.pt`). Checkpoint diambil dari dataset Kaggle tim `zizadhrmaa/dateraquest-v11-l1000-colab-b` dan `-c`. Setiap model membaca foto asli dan cermin horizontalnya (TTA flip), lalu probabilitas ke-12 prediksi dirata-rata dengan bobot sama.
 
 Prapemrosesannya sama dengan pelatihan:
 1. Foto utuh diperkecil ke 352 × 352.
 2. Lalu ke 320 × 320 dengan bilinear antialias.
 3. Distandarkan per citra.
 
-Inferensi memakai TTA orient: 8 tampilan dihedral, dibobot dengan posterior kepala rotasi, sama seperti `dq_final.tta`.
+Skor Kaggle (late submission setelah kompetisi, tidak memengaruhi peringkat):
+
+| Konfigurasi | Public | Private |
+| --- | ---: | ---: |
+| **6 × L1000, TTA flip (dipakai web)** | 0,90876 | **0,80130** |
+| 6 × L1000, TTA orient 8 tampilan | 0,90439 | 0,80741 |
+| 1 × L1000 fold 0, TTA orient | 0,88070 | 0,76352 |
+| Submisi resmi: ensemble 26 model | 0,90242 | 0,79238 |
+
+TTA flip dipilih karena 4 kali lebih cepat daripada TTA orient, dengan skor validasi OOF yang setara (robust 0,8527 vs 0,8509).
 
 Hasil verifikasi:
-- **Ekspor ONNX vs prediksi validasi tersimpan dari Kaggle (fold 0, 120 foto):** argmax 100% sama; selisih probabilitas maksimum 0,0018 (fp32) dan 0,012 (bobot int8).
-- **503 foto validasi fold 0 (tidak dipakai melatih model ini):** Macro F1 0,8735 dengan TTA orient, akurasi 87,3%.
-- **Browser (Chrome) vs Python pada 40 foto:** prediksi teratas 40/40 sama. Satu analisis 8 tampilan memakan sekitar 0,9 detik di laptop; di ponsel lebih lama.
+- **Ekspor ONNX vs output asli Colab:** prediksi 2 tampilan sama pada 359 dari 360 foto validasi (60 per fold).
+- **Browser (Chrome) vs Python:** 20/20 foto sama. Waktu per foto sekitar 1,9 detik di laptop; di ponsel lebih lama. Unduhan pertama sekitar 84 MB, setelah itu dari cache browser.
 
-Ensemble 26 model yang menghasilkan skor kompetisi terlalu berat untuk browser (sekitar 1,4 GB).
-
-## Mengganti model (misalnya dengan checkpoint L1000)
+## Mengganti model
 
 ```bash
-python3 tools/export_onnx.py /path/ke/L1000/fold_0/last.pt model/rimba-v8-fold0.onnx
+python3 tools/export_onnx.py /path/ke/L1000/fold_0/final.pt model/rimba-l1000-f0.onnx   # ulangi untuk fold 1-5
 ```
 
 Skrip memerlukan `torch`, `onnx`, dan `onnxscript`, serta kode `team_v4_components.py` dan `train_v4_spatial_kaggle.py` dari `kaggle_jobs/campaign_v8/` (path diatur di awal skrip). Setelah mengganti model, perbarui juga angka di footer `index.html`.

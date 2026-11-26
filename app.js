@@ -2,7 +2,8 @@
 (() => {
   "use strict";
 
-  const MODEL_URL = "model/rimba-v8-fold0.onnx";
+  // Ensemble 6 model L1000 (fold 0-5, checkpoint akhir), masing-masing membaca foto asli + cermin.
+  const MODEL_URLS = [0, 1, 2, 3, 4, 5].map((f) => `model/rimba-l1000-f${f}.onnx`);
   const CACHE = 352;     // foto diperkecil utuh ke 352 x 352 (bikubik), seperti cache pelatihan
   const SIZE = 320;      // lalu 320 x 320 (bilinear antialias), resolusi evaluasi
   const CLASSES = 30;
@@ -57,13 +58,19 @@
     state.loading = (async () => {
       ort.env.wasm.wasmPaths = new URL("vendor/ort/", document.baseURI).href;
       ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2)) : 1;
-      const response = await fetch(MODEL_URL);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      state.session = await ort.InferenceSession.create(bytes, { executionProviders: ["wasm"], graphOptimizationLevel: "all" });
+      const sessions = [];
+      for (const [i, url] of MODEL_URLS.entries()) {
+        state.loadedModels = i;
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        sessions.push(await ort.InferenceSession.create(bytes, { executionProviders: ["wasm"], graphOptimizationLevel: "all" }));
+      }
+      state.loadedModels = MODEL_URLS.length;
+      state.session = sessions;
       window.__rimba.error = null;
       window.__rimba.ready = true;
-      return state.session;
+      return sessions;
     })().catch((err) => {
       state.loading = null;
       window.__rimba.error = String(err);
@@ -137,52 +144,19 @@
     return out;
   }
 
-  // 3) Delapan tampilan dihedral, urutan sama dengan campaign_v11.dihedral_views:
-  //    v_j = rot90(x, j), w_j = rot90(hflip(x), j), j = 0..3 (torch.rot90 pada dims H, W).
-  function dihedralViews(x) {
-    const N = SIZE, P = N * N, out = new Float32Array(8 * 3 * P);
-    for (let v = 0; v < 8; v++) {
-      const k = v % 4, flip = v >= 4, base = v * 3 * P;
-      for (let i = 0; i < N; i++) {
-        for (let j = 0; j < N; j++) {
-          let a, b;
-          if (k === 0) { a = i; b = j; }
-          else if (k === 1) { a = j; b = N - 1 - i; }
-          else if (k === 2) { a = N - 1 - i; b = N - 1 - j; }
-          else { a = N - 1 - j; b = i; }
-          if (flip) b = N - 1 - b;
-          const s = a * N + b, d = i * N + j;
-          out[base + d] = x[s]; out[base + P + d] = x[P + s]; out[base + 2 * P + d] = x[2 * P + s];
-        }
-      }
-    }
+  // 3) TTA flip: tampilan asli + cermin horizontal (2 tampilan per model).
+  function flipViews(x) {
+    const N = SIZE, P = N * N, out = new Float32Array(2 * 3 * P);
+    out.set(x, 0);
+    for (let c = 0; c < 3; c++)
+      for (let i = 0; i < N; i++)
+        for (let j = 0; j < N; j++) out[3 * P + c * P + i * N + j] = x[c * P + i * N + (N - 1 - j)];
     return out;
   }
 
-  // 4) TTA orient (port dari dq_final.tta): posterior orientasi dari kepala rotasi.
   function softmax(arr) {
     const m = Math.max(...arr), e = arr.map((v) => Math.exp(v - m)), s = e.reduce((a, b) => a + b, 0);
     return e.map((v) => v / s);
-  }
-  const mod4 = (n) => ((n % 4) + 4) % 4;
-  function orientTTA(logits, rot) {
-    const prob = [], lp = [];
-    for (let v = 0; v < 8; v++) {
-      prob.push(softmax(Array.from(logits.subarray(v * CLASSES, (v + 1) * CLASSES))));
-      lp.push(softmax(Array.from(rot.subarray(v * 4, v * 4 + 4))).map(Math.log));
-    }
-    const score = [0, 1, 2, 3].map((r) => {
-      let s = 0;
-      for (let j = 0; j < 4; j++) s += lp[j][mod4(r + j)] + lp[4 + j][mod4(j - r)];
-      return s;
-    });
-    const post = softmax(score);
-    const probs = new Array(CLASSES).fill(0);
-    for (let r = 0; r < 4; r++) {
-      const a = prob[mod4(-r)], b = prob[4 + r];
-      for (let c = 0; c < CLASSES; c++) probs[c] += post[r] * 0.5 * (a[c] + b[c]);
-    }
-    return { probs, orientation: post };
   }
 
   // ------------------------------------------------------------------ analisis
@@ -199,7 +173,11 @@
     detail.hidden = true;
 
     try {
-      const session = await loadModel();
+      const progress = setInterval(() => {
+        if (!state.session) title.textContent = `Menyiapkan model (${state.loadedModels || 0}/${MODEL_URLS.length})…`;
+      }, 250);
+      let sessions;
+      try { sessions = await loadModel(); } finally { clearInterval(progress); }
       if (revision !== state.revision) return;
       title.textContent = "Menganalisis foto…";
       await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 30)));
@@ -207,11 +185,17 @@
 
       const rgba = squareRGBA(source, width, height);
       const startedAt = performance.now();
-      const input = new ort.Tensor("float32", dihedralViews(toTensorCHW(rgba)), [8, 3, SIZE, SIZE]);
-      const out = await session.run({ image: input });
-      if (revision !== state.revision) return;
-
-      const result = orientTTA(out.logits.data, out.rot.data);
+      const input = new ort.Tensor("float32", flipViews(toTensorCHW(rgba)), [2, 3, SIZE, SIZE]);
+      const probs = new Array(CLASSES).fill(0);
+      for (const session of sessions) {
+        const out = await session.run({ image: input });
+        if (revision !== state.revision) return;
+        for (let v = 0; v < 2; v++) {
+          const p = softmax(Array.from(out.logits.data.subarray(v * CLASSES, (v + 1) * CLASSES)));
+          for (let c = 0; c < CLASSES; c++) probs[c] += p[c] / (2 * sessions.length);
+        }
+      }
+      const result = { probs };
       state.runs += 1;
       window.__rimba.last = { ...result, ms: performance.now() - startedAt, run: state.runs };
       window.__rimba.runs = state.runs;
