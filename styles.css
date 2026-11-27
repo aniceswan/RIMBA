@@ -427,6 +427,21 @@ html:has(body[data-screen="start"]) { scrollbar-gutter: stable; }
 .species-grid li { padding-block: 12px; border-bottom: 1px solid var(--line); font-size: .94rem; overflow-wrap: anywhere; }
 .species-grid small { display: block; margin-top: 3px; color: var(--muted); font-size: .78rem; }
 .species-grid li:last-child { border-bottom: 0; }
+.modal-wide { width: min(1080px, calc(100% - 28px)); }
+.sp-photos {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 10px;
+}
+.sp-photos img {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 3px;
+  background: var(--pale);
+}
 /* Foto contoh */
 .sample-intro { padding: 15px var(--list-gutter) 0; font-size: .86rem; line-height: 1.55; }
 .sample-grid {

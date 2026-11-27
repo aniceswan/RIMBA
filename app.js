@@ -444,9 +444,15 @@
   $("#open-species").addEventListener("click", () => modal.showModal());
   $("#close-species").addEventListener("click", () => modal.close());
   modal.addEventListener("click", (e) => { if (e.target === modal) modal.close(); });
-  $("#species-list").innerHTML = SPECIES.map((species) => (
-    `<li><span>${sciHTML(species)}</span><small>${esc(metaText(species))}</small></li>`
-  )).join("");
+  // 5 contoh foto per kelas dari data latih (species/NN-K.jpg, dibuat oleh tools/make_species_photos.py).
+  const PHOTOS_PER_SPECIES = 5;
+  $("#species-list").innerHTML = SPECIES.map((species, i) => {
+    const photos = Array.from({ length: PHOTOS_PER_SPECIES }, (_, k) => (
+      `<img src="species/${String(i).padStart(2, "0")}-${k + 1}.jpg" alt="" width="192" height="192" loading="lazy" decoding="async">`
+    )).join("");
+    return `<li><span>${sciHTML(species)}</span><small>${esc(metaText(species))}</small>
+      <div class="sp-photos" aria-hidden="true">${photos}</div></li>`;
+  }).join("");
 
   // ------------------------------------------------------------------ foto contoh
   const sampleModal = $("#sample-modal");

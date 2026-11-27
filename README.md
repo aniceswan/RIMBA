@@ -11,6 +11,7 @@ Model berjalan di perangkat pengguna dengan ONNX Runtime Web (WebAssembly), jadi
 | `index.html`, `styles.css`, `app.js` | Tampilan dan logika (kamera, unggah, foto contoh, prapemrosesan, TTA flip) |
 | `species.js` | Nama 30 kelas, urutannya sama dengan `class_mapping.csv` |
 | `samples.js`, `samples/` | 30 foto contoh acak dari data uji resmi, beserta thumbnail |
+| `species/` | 5 contoh foto per kelas dari data latih untuk Daftar tanaman (`NN-K.jpg`, NN = indeks kelas) |
 | `model/rimba-l1000-f0.onnx` … `f5.onnx` | 6 model L1000 (fold 0–5), masing-masing 14 MB, bobot int8 |
 | `vendor/ort/` | ONNX Runtime Web 1.31.1 (hanya backend WASM) |
 | `assets/` | Ilustrasi kanopi beranda dalam format WebP |
@@ -19,6 +20,7 @@ Model berjalan di perangkat pengguna dengan ONNX Runtime Web (WebAssembly), jadi
 | `tools/serve.py` | Server lokal dengan header yang sama |
 | `tools/export_onnx.py` | Ekspor checkpoint `.pt` ke ONNX |
 | `tools/make_samples.py` | Membuat ulang foto contoh dan `samples.js` |
+| `tools/make_species_photos.py` | Membuat ulang foto di Daftar tanaman (acak, seed tetap, tanpa foto kembar per kelas) |
 
 ## Deploy ke Vercel
 
