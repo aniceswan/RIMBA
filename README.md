@@ -1,6 +1,6 @@
 # RIMBA web
 
-Web statis untuk mencoba model tim langsung di browser. Pilih **Mulai**, lalu gunakan **Buka kamera** atau **Upload gambar**. Foto tampil di bingkai dan tiga kandidat muncul di bawahnya.
+Web statis untuk mencoba model tim langsung di browser. Pilih **Mulai**, lalu gunakan **Buka kamera**, **Upload gambar**, atau **Coba foto contoh dari data uji**. Foto tampil di bingkai dan tiga kandidat muncul di bawahnya.
 
 Model berjalan di perangkat pengguna dengan ONNX Runtime Web (WebAssembly), jadi tidak ada server inferensi dan foto tidak dikirim ke mana pun. Vercel cukup menyajikan berkas statis.
 
@@ -8,8 +8,9 @@ Model berjalan di perangkat pengguna dengan ONNX Runtime Web (WebAssembly), jadi
 
 | Berkas | Fungsi |
 | --- | --- |
-| `index.html`, `styles.css`, `app.js` | Tampilan dan logika (kamera, unggah, prapemrosesan, TTA orient) |
+| `index.html`, `styles.css`, `app.js` | Tampilan dan logika (kamera, unggah, foto contoh, prapemrosesan, TTA flip) |
 | `species.js` | Nama 30 kelas, urutannya sama dengan `class_mapping.csv` |
+| `samples.js`, `samples/` | 30 foto contoh acak dari data uji resmi, beserta thumbnail |
 | `model/rimba-l1000-f0.onnx` … `f5.onnx` | 6 model L1000 (fold 0–5), masing-masing 14 MB, bobot int8 |
 | `vendor/ort/` | ONNX Runtime Web 1.31.1 (hanya backend WASM) |
 | `assets/` | Ilustrasi kanopi beranda dalam format WebP |
@@ -17,6 +18,7 @@ Model berjalan di perangkat pengguna dengan ONNX Runtime Web (WebAssembly), jadi
 | `vercel.json` | Header COOP/COEP agar WASM bisa multi-thread, serta cache |
 | `tools/serve.py` | Server lokal dengan header yang sama |
 | `tools/export_onnx.py` | Ekspor checkpoint `.pt` ke ONNX |
+| `tools/make_samples.py` | Membuat ulang foto contoh dan `samples.js` |
 
 ## Deploy ke Vercel
 
@@ -72,6 +74,20 @@ TTA flip dipilih karena 4 kali lebih cepat daripada TTA orient, dengan skor vali
 Hasil verifikasi:
 - **Ekspor ONNX vs output asli Colab:** prediksi 2 tampilan sama pada 359 dari 360 foto validasi (60 per fold).
 - **Browser (Chrome) vs Python:** 20/20 foto sama. Waktu per foto sekitar 1,9 detik di laptop; di ponsel lebih lama. Unduhan pertama sekitar 84 MB, setelah itu dari cache browser.
+
+## Foto contoh dari data uji
+
+Tombol **Coba foto contoh dari data uji** membuka 30 foto yang diambil acak dari data uji resmi kompetisi. Model hanya dilatih dengan data latih, jadi foto-foto ini belum pernah dilihatnya. Foto uji yang punya kembaran dekat (dHash) di data latih akan dilewati; pada 30 foto ini tidak ada yang terlewati.
+
+Foto contoh ditebak dengan cara yang sama seperti foto unggahan: 6 model L1000 dengan TTA flip. Label data uji tidak dibuka panitia, jadi hasilnya tampil tanpa kunci jawaban. Pengambilan memakai seed tetap dan tidak dipilih berdasarkan hasil prediksi.
+
+Hasil verifikasi:
+- Pada 30/30 foto, prediksi teratas dari foto JPEG yang dibaca web sama dengan logit uji tersimpan dari Colab. Itu konfigurasi *late submission* 6 × L1000 TTA flip (private 0,80130).
+- Prediksi browser (Chrome) sama dengan Python pada 30/30 foto. Waktu sekitar 2,2 detik per foto di laptop.
+
+```bash
+python3 tools/make_samples.py --data /path/ke/data-kompetisi --out .
+```
 
 ## Mengganti model
 

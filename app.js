@@ -1,4 +1,4 @@
-// RIMBA web: kamera/unggah -> prapemrosesan seperti saat pelatihan -> ONNX di browser -> TTA orient.
+// RIMBA web: kamera/unggah/foto contoh -> prapemrosesan seperti saat pelatihan -> ONNX di browser -> TTA flip.
 (() => {
   "use strict";
 
@@ -8,6 +8,8 @@
   const SIZE = 320;      // lalu 320 x 320 (bilinear antialias), resolusi evaluasi
   const CLASSES = 30;
   const SPECIES = window.RIMBA_SPECIES;
+  // Foto contoh: foto acak dari data uji resmi (tidak pernah dilihat model saat pelatihan).
+  const SAMPLES = window.RIMBA_SAMPLES || [];
 
   const $ = (s) => document.querySelector(s);
   const screens = { home: $("#home"), start: $("#start") };
@@ -16,6 +18,7 @@
   const photo = $("#photo");
   const cameraButton = $("#choose-camera");
   const uploadButton = $("#choose-upload");
+  const sampleButton = $("#choose-sample");
   const resultPanel = $("#result");
   const state = {
     session: null, loading: null, stream: null, cameraRequest: 0, cameraMode: "idle",
@@ -36,6 +39,7 @@
     return out;
   }
   const metaText = (sp) => (sp.local ? `${sp.local} · ${sp.group}` : sp.group);
+  const sampleName = (sample) => sample.id.replace(/\.[a-z]+$/i, "");
 
   function show(name) {
     for (const [key, el] of Object.entries(screens)) el.hidden = key !== name;
@@ -195,7 +199,7 @@
           for (let c = 0; c < CLASSES; c++) probs[c] += p[c] / (2 * sessions.length);
         }
       }
-      const result = { probs };
+      const result = { probs, top: probs.indexOf(Math.max(...probs)) };
       state.runs += 1;
       window.__rimba.last = { ...result, ms: performance.now() - startedAt, run: state.runs };
       window.__rimba.runs = state.runs;
@@ -249,6 +253,7 @@
     $("#camera-label").textContent = live ? "Ambil foto" : opening ? "Membuka kamera…" : "Buka kamera";
     cameraButton.disabled = state.busy || opening;
     uploadButton.disabled = state.busy;
+    sampleButton.disabled = state.busy || !SAMPLES.length;
     resultPanel.hidden = state.cameraMode !== "idle" || !hasPhoto;
   }
 
@@ -319,11 +324,12 @@
     stopCamera();
 
     try {
-      const { source, width, height, url } = await prepare();
+      const { source, width, height, url, alt } = await prepare();
       if (revision !== state.revision) {
         URL.revokeObjectURL(url);
         return;
       }
+      photo.alt = alt || "Foto tanaman yang dipilih";
       setPhoto(url);
       await analyze(source, width, height, revision);
     } catch {
@@ -378,6 +384,24 @@
     });
   }
 
+  function fromSample(sample) {
+    return processPhoto(async () => {
+      const response = await fetch(`samples/${sample.key}.jpg`);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const url = URL.createObjectURL(await response.blob());
+      const image = new Image();
+      image.src = url;
+      try {
+        await image.decode();
+      } catch (err) {
+        URL.revokeObjectURL(url);
+        throw err;
+      }
+      return { source: image, width: image.naturalWidth, height: image.naturalHeight, url,
+               alt: `Foto contoh dari data uji, ${sampleName(sample)}` };
+    });
+  }
+
   function pickFile(capture = false) {
     const input = capture ? $("#file-capture") : $("#file");
     input.value = "";
@@ -423,6 +447,31 @@
   $("#species-list").innerHTML = SPECIES.map((species) => (
     `<li><span>${sciHTML(species)}</span><small>${esc(metaText(species))}</small></li>`
   )).join("");
+
+  // ------------------------------------------------------------------ foto contoh
+  const sampleModal = $("#sample-modal");
+  const sampleGrid = $("#sample-grid");
+  sampleButton.addEventListener("click", () => {
+    if (!sampleGrid.childElementCount) {
+      sampleGrid.innerHTML = SAMPLES.map((sample, n) => (
+        `<li><button class="sample" type="button" data-n="${n}" aria-label="Foto contoh ${esc(sampleName(sample))}">
+          <img src="samples/t/${sample.key}.jpg" alt="" width="200" height="200" loading="lazy" decoding="async">
+          <span>${esc(sampleName(sample))}</span>
+        </button></li>`
+      )).join("");
+    }
+    sampleModal.showModal();
+    // Kepala galeri menempel di atas; beri ruang agar foto yang di-scroll/difokus tidak tertutup.
+    sampleModal.style.scrollPaddingTop = `${sampleModal.querySelector(".modal-head").offsetHeight + 12}px`;
+  });
+  $("#close-samples").addEventListener("click", () => sampleModal.close());
+  sampleModal.addEventListener("click", (e) => { if (e.target === sampleModal) sampleModal.close(); });
+  sampleGrid.addEventListener("click", (e) => {
+    const button = e.target.closest(".sample");
+    if (!button) return;
+    sampleModal.close();
+    fromSample(SAMPLES[Number(button.dataset.n)]);
+  });
 
   loadModel().catch(() => {});
 })();
